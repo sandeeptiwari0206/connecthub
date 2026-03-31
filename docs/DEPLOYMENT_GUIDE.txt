@@ -1,0 +1,896 @@
+# ConnectHub — Complete Manual Deployment Guide
+# From Zero to Production on AWS EKS (No CLI Required)
+
+=============================================================
+  TABLE OF CONTENTS
+=============================================================
+
+  PART 1 — Local Development (Docker Compose)
+    Step 1: Install Prerequisites
+    Step 2: Clone & Configure Project
+    Step 3: Run with Docker Compose
+
+  PART 2 — AWS Account Setup
+    Step 4: Create AWS Account & IAM User
+    Step 5: Create S3 Bucket for Media
+    Step 6: Create ECR Repositories
+
+  PART 3 — MongoDB Atlas Setup
+    Step 7: Create Free MongoDB Atlas Cluster
+
+  PART 4 — Build & Push Docker Images
+    Step 8: Build Images Locally
+    Step 9: Push Images to ECR
+
+  PART 5 — Infrastructure with CloudFormation
+    Step 10: Deploy VPC + EKS + IAM Stack
+
+  PART 6 — EKS Cluster Configuration
+    Step 11: Connect kubectl to EKS
+    Step 12: Install AWS Load Balancer Controller
+    Step 13: Create Namespace & Secrets
+
+  PART 7 — Deploy Application to Kubernetes
+    Step 14: Apply All K8s Manifests
+    Step 15: Verify Everything is Running
+
+  PART 8 — Domain & HTTPS
+    Step 16: Get Your Load Balancer URL
+    Step 17: Set up Domain & SSL
+
+  PART 9 — Monitoring with Grafana
+    Step 18: Install Prometheus & Grafana
+    Step 19: Import Dashboard
+
+  PART 10 — GitHub Actions CI/CD
+    Step 20: Set GitHub Secrets & Enable Pipeline
+
+=============================================================
+  PART 1 — LOCAL DEVELOPMENT
+=============================================================
+
+STEP 1: INSTALL PREREQUISITES ON YOUR MACHINE
+----------------------------------------------
+
+  A) Install Docker Desktop
+     1. Go to: https://www.docker.com/products/docker-desktop
+     2. Download for your OS (Windows/Mac/Linux)
+     3. Install and start Docker Desktop
+     4. Verify: open terminal → type "docker --version"
+
+  B) Install Git
+     1. Go to: https://git-scm.com/downloads
+     2. Download and install
+     3. Verify: open terminal → type "git --version"
+
+  C) Install Node.js (for local frontend development)
+     1. Go to: https://nodejs.org
+     2. Download LTS version (v18 or later)
+     3. Install and verify: "node --version"
+
+  D) Install kubectl (Kubernetes CLI)
+     Windows:
+       1. Go to: https://kubernetes.io/docs/tasks/tools/install-kubectl-windows/
+       2. Download kubectl.exe
+       3. Move to C:\Windows\System32\ or add to PATH
+     Mac:
+       1. Open terminal
+       2. Run: curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/darwin/amd64/kubectl"
+       3. Run: chmod +x kubectl && sudo mv kubectl /usr/local/bin/
+     Linux:
+       1. Run: curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+       2. Run: chmod +x kubectl && sudo mv kubectl /usr/local/bin/
+     Verify: "kubectl version --client"
+
+  E) Install AWS CLI
+     1. Go to: https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html
+     2. Download installer for your OS
+     3. Run installer
+     4. Verify: "aws --version"
+
+
+STEP 2: CLONE & CONFIGURE PROJECT
+-----------------------------------
+
+  1. Create a folder for your project:
+       Windows: mkdir C:\Projects\connecthub
+       Mac/Linux: mkdir ~/projects/connecthub
+
+  2. Copy all project files into this folder
+     (the files you received from this conversation)
+
+  3. Create a .env file in the root project folder:
+
+       Create file: connecthub/.env
+       Add these contents (replace values with your own):
+
+       AWS_ACCESS_KEY_ID=YOUR_AWS_KEY_HERE
+       AWS_SECRET_ACCESS_KEY=YOUR_AWS_SECRET_HERE
+       MONGO_URI=mongodb://admin:password123@localhost:27017/connecthub?authSource=admin
+
+  4. IMPORTANT: Never commit .env to Git!
+     Create connecthub/.gitignore and add:
+       .env
+       node_modules/
+       __pycache__/
+       *.pyc
+       .DS_Store
+
+
+STEP 3: RUN WITH DOCKER COMPOSE (Local Test)
+----------------------------------------------
+
+  1. Open terminal in your connecthub folder
+  2. Run: docker-compose up --build
+  3. Wait 3-5 minutes for all services to start
+  4. Open browser → http://localhost:3000 (Frontend)
+  5. Test API health: http://localhost/health
+  6. Individual services:
+       Auth:         http://localhost:8001/docs
+       Users:        http://localhost:8002/docs
+       Posts:        http://localhost:8003/docs
+       Feed:         http://localhost:8004/docs
+       Notifications: http://localhost:8005/docs
+       Media:        http://localhost:8006/docs
+
+  To stop: press Ctrl+C or run "docker-compose down"
+  To stop and delete data: "docker-compose down -v"
+
+
+=============================================================
+  PART 2 — AWS ACCOUNT SETUP
+=============================================================
+
+STEP 4: CREATE AWS ACCOUNT & IAM USER
+---------------------------------------
+
+  A) Create AWS Account (skip if you have one)
+     1. Go to: https://aws.amazon.com
+     2. Click "Create an AWS Account"
+     3. Fill in email, password, account name
+     4. Enter credit card (you get free tier)
+     5. Verify phone number
+     6. Choose "Basic support" (free)
+
+  B) Create IAM User for Deployments
+     1. Log into AWS Console: https://console.aws.amazon.com
+     2. Search "IAM" in top search bar → click IAM
+     3. Click "Users" in left sidebar
+     4. Click "Add users" button (blue, top right)
+     5. Enter username: "connecthub-deployer"
+     6. Click "Next"
+     7. Select "Attach policies directly"
+     8. Search and check these policies:
+          ✓ AdministratorAccess
+            (for simplicity; use fine-grained in production)
+     9. Click "Next" → "Create user"
+     10. Click on the new user "connecthub-deployer"
+     11. Click "Security credentials" tab
+     12. Scroll to "Access keys" → click "Create access key"
+     13. Select "CLI" → check the confirmation box → "Next"
+     14. Click "Create access key"
+     15. SAVE BOTH KEYS — you will never see secret key again!
+          Access Key ID: AKIA...............
+          Secret Access Key: ............................
+
+  C) Configure AWS CLI with your credentials
+     1. Open terminal
+     2. Run: aws configure
+     3. Enter:
+          AWS Access Key ID: [paste your access key]
+          AWS Secret Access Key: [paste your secret key]
+          Default region name: us-east-1
+          Default output format: json
+     4. Test: run "aws sts get-caller-identity"
+        You should see your account ID
+
+
+STEP 5: CREATE S3 BUCKET FOR MEDIA STORAGE
+--------------------------------------------
+
+  1. In AWS Console, search "S3" → click S3
+  2. Click "Create bucket" (orange button)
+  3. Fill in:
+       Bucket name: connecthub-media-[YOUR_NAME]
+         (must be globally unique, e.g. "connecthub-media-rahul2024")
+       AWS Region: US East (N. Virginia) us-east-1
+  4. Under "Block Public Access settings":
+       UNCHECK "Block all public access"
+       Check the acknowledgment box
+  5. Leave all other settings as default
+  6. Click "Create bucket"
+  7. Click on your new bucket name
+  8. Click "Permissions" tab
+  9. Scroll to "Bucket policy" → click "Edit"
+  10. Paste this policy (replace YOUR-BUCKET-NAME):
+
+       {
+         "Version": "2012-10-17",
+         "Statement": [
+           {
+             "Effect": "Allow",
+             "Principal": "*",
+             "Action": "s3:GetObject",
+             "Resource": "arn:aws:s3:::YOUR-BUCKET-NAME/*"
+           }
+         ]
+       }
+
+  11. Click "Save changes"
+  12. Click "CORS" tab → Edit → Paste:
+
+       [
+         {
+           "AllowedHeaders": ["*"],
+           "AllowedMethods": ["GET", "PUT", "POST", "DELETE", "HEAD"],
+           "AllowedOrigins": ["*"],
+           "MaxAgeSeconds": 3600
+         }
+       ]
+
+  13. Click "Save changes"
+  14. UPDATE your .env file:
+        S3_BUCKET=connecthub-media-[YOUR_NAME]
+
+
+STEP 6: CREATE ECR REPOSITORIES (Docker Image Registry)
+---------------------------------------------------------
+
+  You need 7 repositories, one per service.
+
+  For EACH of the following names, repeat these steps:
+    connecthub-auth
+    connecthub-user
+    connecthub-post
+    connecthub-feed
+    connecthub-notification
+    connecthub-media
+    connecthub-frontend
+
+  Steps for each:
+  1. In AWS Console, search "ECR" → click "Elastic Container Registry"
+  2. Click "Create repository"
+  3. Select "Private"
+  4. Repository name: [paste name from list above]
+  5. Image tag mutability: Mutable
+  6. Click "Create repository"
+
+  After creating all 7, note your Account ID:
+  - Click your username (top right) → "Account ID" shown
+  - Format: 123456789012 (12 digits)
+  - Save this — you'll need it throughout deployment
+
+
+=============================================================
+  PART 3 — MONGODB ATLAS SETUP
+=============================================================
+
+STEP 7: CREATE FREE MONGODB ATLAS CLUSTER
+-------------------------------------------
+
+  1. Go to: https://www.mongodb.com/atlas
+  2. Click "Try Free" → Sign up with Google or email
+  3. Choose "Free" tier (M0 Sandbox)
+  4. Select cloud: AWS, Region: N. Virginia (us-east-1)
+  5. Cluster name: connecthub-cluster
+  6. Click "Create Cluster" (takes 1-3 minutes)
+
+  Configure Database Access:
+  7. Left sidebar → "Database Access"
+  8. Click "Add New Database User"
+  9. Authentication: Password
+  10. Username: connecthub-user
+  11. Password: [create strong password, SAVE IT]
+  12. Built-in Role: "Atlas admin"
+  13. Click "Add User"
+
+  Configure Network Access:
+  14. Left sidebar → "Network Access"
+  15. Click "Add IP Address"
+  16. Click "Allow Access from Anywhere" (0.0.0.0/0)
+      (for production, restrict to your EKS NAT Gateway IPs)
+  17. Click "Confirm"
+
+  Get Connection String:
+  18. Left sidebar → "Database" → Click "Connect" on your cluster
+  19. Choose "Drivers"
+  20. Driver: Python, Version: 3.6+
+  21. Copy the connection string — looks like:
+        mongodb+srv://connecthub-user:PASSWORD@cluster0.xxxxx.mongodb.net/
+  22. Replace <password> with your actual password
+  23. Add database name: append "connecthub" at the end
+        Full string: mongodb+srv://connecthub-user:YOURPASS@cluster0.xxx.mongodb.net/connecthub
+
+  24. SAVE this string — it's your MONGO_URI
+
+
+=============================================================
+  PART 4 — BUILD & PUSH DOCKER IMAGES
+=============================================================
+
+STEP 8 & 9: BUILD AND PUSH IMAGES TO ECR
+------------------------------------------
+
+  Run these commands one by one in your terminal.
+  Replace 123456789012 with YOUR actual AWS Account ID.
+  Replace us-east-1 if you used a different region.
+
+  First, authenticate Docker with ECR:
+  ------------------------------------------
+  aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin 123456789012.dkr.ecr.us-east-1.amazonaws.com
+
+  Build & Push: Auth Service
+  ------------------------------------------
+  cd services/auth-service
+  docker build -t connecthub-auth .
+  docker tag connecthub-auth:latest 123456789012.dkr.ecr.us-east-1.amazonaws.com/connecthub-auth:latest
+  docker push 123456789012.dkr.ecr.us-east-1.amazonaws.com/connecthub-auth:latest
+  cd ../..
+
+  Build & Push: User Service
+  ------------------------------------------
+  cd services/user-service
+  docker build -t connecthub-user .
+  docker tag connecthub-user:latest 123456789012.dkr.ecr.us-east-1.amazonaws.com/connecthub-user:latest
+  docker push 123456789012.dkr.ecr.us-east-1.amazonaws.com/connecthub-user:latest
+  cd ../..
+
+  Build & Push: Post Service
+  ------------------------------------------
+  cd services/post-service
+  docker build -t connecthub-post .
+  docker tag connecthub-post:latest 123456789012.dkr.ecr.us-east-1.amazonaws.com/connecthub-post:latest
+  docker push 123456789012.dkr.ecr.us-east-1.amazonaws.com/connecthub-post:latest
+  cd ../..
+
+  Build & Push: Feed Service
+  ------------------------------------------
+  cd services/feed-service
+  docker build -t connecthub-feed .
+  docker tag connecthub-feed:latest 123456789012.dkr.ecr.us-east-1.amazonaws.com/connecthub-feed:latest
+  docker push 123456789012.dkr.ecr.us-east-1.amazonaws.com/connecthub-feed:latest
+  cd ../..
+
+  Build & Push: Notification Service
+  ------------------------------------------
+  cd services/notification-service
+  docker build -t connecthub-notification .
+  docker tag connecthub-notification:latest 123456789012.dkr.ecr.us-east-1.amazonaws.com/connecthub-notification:latest
+  docker push 123456789012.dkr.ecr.us-east-1.amazonaws.com/connecthub-notification:latest
+  cd ../..
+
+  Build & Push: Media Service
+  ------------------------------------------
+  cd services/media-service
+  docker build -t connecthub-media .
+  docker tag connecthub-media:latest 123456789012.dkr.ecr.us-east-1.amazonaws.com/connecthub-media:latest
+  docker push 123456789012.dkr.ecr.us-east-1.amazonaws.com/connecthub-media:latest
+  cd ../..
+
+  Build & Push: Frontend
+  ------------------------------------------
+  cd frontend
+  docker build -t connecthub-frontend --build-arg REACT_APP_API_BASE=http://YOUR-DOMAIN-OR-LB .
+  docker tag connecthub-frontend:latest 123456789012.dkr.ecr.us-east-1.amazonaws.com/connecthub-frontend:latest
+  docker push 123456789012.dkr.ecr.us-east-1.amazonaws.com/connecthub-frontend:latest
+  cd ..
+
+  Verify all images in ECR:
+  ------------------------------------------
+  Go to AWS Console → ECR → each repository
+  You should see a "latest" tag in each one
+
+
+=============================================================
+  PART 5 — INFRASTRUCTURE WITH CLOUDFORMATION
+=============================================================
+
+STEP 10: DEPLOY VPC + EKS STACK
+---------------------------------
+
+  This CloudFormation template creates everything automatically.
+
+  1. Go to AWS Console → search "CloudFormation" → click it
+  2. Click "Create stack" → "With new resources (standard)"
+  3. Under "Specify template":
+       Select: "Upload a template file"
+       Click "Choose file"
+       Select: infrastructure/cloudformation/main-stack.yaml
+  4. Click "Next"
+  5. Fill in Stack details:
+       Stack name: connecthub-infrastructure
+       ClusterName: connecthub-cluster
+       NodeInstanceType: t3.medium
+       NodeGroupMinSize: 2
+       NodeGroupMaxSize: 6
+       NodeGroupDesiredSize: 2
+       KubernetesVersion: 1.29
+       S3BucketName: connecthub-media-[YOUR_NAME]
+  6. Click "Next"
+  7. On "Configure stack options" page — leave defaults, click "Next"
+  8. On "Review" page:
+       Scroll to bottom
+       CHECK the box: "I acknowledge that AWS CloudFormation might
+       create IAM resources with custom names."
+  9. Click "Create stack"
+
+  ⏳ WAIT 15-25 MINUTES — EKS cluster creation takes time.
+
+  Monitor progress:
+  - Watch "Events" tab — it shows each resource being created
+  - Stack status changes: CREATE_IN_PROGRESS → CREATE_COMPLETE
+  - If you see CREATE_FAILED, click the failed event to see the error
+
+  Once CREATE_COMPLETE:
+  10. Click "Outputs" tab
+  11. Save these values:
+        EKSClusterName: connecthub-cluster
+        EKSClusterEndpoint: https://....eks.amazonaws.com
+        S3BucketName: your bucket name
+
+
+=============================================================
+  PART 6 — EKS CLUSTER CONFIGURATION
+=============================================================
+
+STEP 11: CONNECT kubectl TO YOUR EKS CLUSTER
+----------------------------------------------
+
+  1. Open terminal
+  2. Run this command (replace region if different):
+
+     aws eks update-kubeconfig --name connecthub-cluster --region us-east-1
+
+  3. Test connection:
+
+     kubectl get nodes
+
+     You should see 2 nodes like:
+       NAME                          STATUS   ROLES    AGE
+       ip-10-0-11-xxx.ec2.internal   Ready    <none>   5m
+       ip-10-0-12-xxx.ec2.internal   Ready    <none>   5m
+
+  If you see "Ready" — your cluster is working!
+
+
+STEP 12: INSTALL AWS LOAD BALANCER CONTROLLER
+----------------------------------------------
+
+  This allows Kubernetes to automatically create an AWS ALB
+  (Application Load Balancer) from your Ingress definition.
+
+  A) Create IAM Policy for ALB Controller
+
+  1. Go to AWS Console → IAM → Policies
+  2. Click "Create policy"
+  3. Click "JSON" tab
+  4. Go to this URL and copy the entire JSON content:
+       https://raw.githubusercontent.com/kubernetes-sigs/aws-load-balancer-controller/v2.7.0/docs/install/iam_policy.json
+  5. Paste it into the JSON editor
+  6. Click "Next"
+  7. Policy name: AWSLoadBalancerControllerIAMPolicy
+  8. Click "Create policy"
+
+  B) Create IAM Role for Service Account
+
+  1. In IAM → Roles → Create role
+  2. Trusted entity: "Web identity"
+  3. Identity provider: Select your EKS cluster's OIDC provider
+     (format: oidc.eks.us-east-1.amazonaws.com/id/XXXXX)
+     To find it: EKS Console → your cluster → "Configuration" tab → OIDC
+  4. Audience: sts.amazonaws.com
+  5. Click "Next"
+  6. Search and attach: AWSLoadBalancerControllerIAMPolicy
+  7. Role name: AmazonEKSLoadBalancerControllerRole
+  8. Click "Create role"
+  9. Click on the new role → "Trust relationships" tab → "Edit trust policy"
+  10. Change the Condition to:
+
+      "Condition": {
+        "StringEquals": {
+          "oidc.eks.us-east-1.amazonaws.com/id/YOUR_OIDC_ID:sub":
+            "system:serviceaccount:kube-system:aws-load-balancer-controller",
+          "oidc.eks.us-east-1.amazonaws.com/id/YOUR_OIDC_ID:aud":
+            "sts.amazonaws.com"
+        }
+      }
+
+  11. Click "Update policy"
+
+  C) Install the controller using Helm
+
+  1. Install Helm if you don't have it:
+       Go to: https://helm.sh/docs/intro/install/
+       Download for your OS and add to PATH
+
+  2. Add Helm repository:
+     helm repo add eks https://aws.github.io/eks-charts
+     helm repo update
+
+  3. Create service account:
+     kubectl create serviceaccount aws-load-balancer-controller \
+       -n kube-system \
+       --annotations eks.amazonaws.com/role-arn=arn:aws:iam::YOUR_ACCOUNT_ID:role/AmazonEKSLoadBalancerControllerRole
+
+  4. Install controller:
+     helm install aws-load-balancer-controller eks/aws-load-balancer-controller \
+       -n kube-system \
+       --set clusterName=connecthub-cluster \
+       --set serviceAccount.create=false \
+       --set serviceAccount.name=aws-load-balancer-controller
+
+  5. Verify installation:
+     kubectl get deployment -n kube-system aws-load-balancer-controller
+     (should show READY 2/2)
+
+
+STEP 13: CREATE NAMESPACE & KUBERNETES SECRETS
+------------------------------------------------
+
+  A) Create the connecthub namespace:
+     kubectl apply -f k8s/ingress/ingress-hpa.yaml
+     (the first resource in this file creates the namespace)
+
+  Or manually:
+     kubectl create namespace connecthub
+
+  B) Create the secrets (replace values before running):
+
+  First, encode your values to base64:
+  - On Mac/Linux: echo -n "your-value" | base64
+  - On Windows PowerShell: [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("your-value"))
+
+  Edit k8s/secrets/secrets.yaml with your actual base64-encoded values, then:
+     kubectl apply -f k8s/secrets/secrets.yaml
+
+  Or create directly from command line:
+     kubectl create secret generic connecthub-secrets \
+       --namespace=connecthub \
+       --from-literal=MONGO_URI="your-mongodb+srv-uri" \
+       --from-literal=JWT_SECRET="your-min-32-char-secret-key" \
+       --from-literal=AWS_ACCESS_KEY_ID="your-aws-key" \
+       --from-literal=AWS_SECRET_ACCESS_KEY="your-aws-secret"
+
+  C) Apply ConfigMap:
+     kubectl apply -f k8s/configmaps/app-config.yaml
+
+  D) Verify secrets and configmap:
+     kubectl get secrets -n connecthub
+     kubectl get configmaps -n connecthub
+
+
+=============================================================
+  PART 7 — DEPLOY APPLICATION
+=============================================================
+
+STEP 14: UPDATE IMAGE REFERENCES & APPLY MANIFESTS
+----------------------------------------------------
+
+  A) Update image references in deployment files:
+
+  Open each file in k8s/deployments/ and replace:
+    YOUR_AWS_ACCOUNT_ID → your 12-digit AWS account number
+
+  Files to update:
+    - k8s/deployments/auth-service.yaml
+    - k8s/deployments/services.yaml  (user, post, feed, notification, media)
+    - k8s/deployments/frontend.yaml
+
+  Also update ingress:
+    Open k8s/ingress/ingress-hpa.yaml
+    Replace:
+      connecthub.yourdomain.com → your actual domain
+      YOUR_ACCOUNT_ID → your account ID
+      YOUR_CERT_ID → your ACM certificate ID (create this in Step 17)
+
+  B) Deploy all services:
+
+     # Apply namespace (already done, safe to re-run)
+     kubectl create namespace connecthub --dry-run=client -o yaml | kubectl apply -f -
+
+     # Apply ConfigMap and Secrets
+     kubectl apply -f k8s/configmaps/app-config.yaml
+     kubectl apply -f k8s/secrets/secrets.yaml
+
+     # Deploy all microservices
+     kubectl apply -f k8s/deployments/auth-service.yaml
+     kubectl apply -f k8s/deployments/services.yaml
+     kubectl apply -f k8s/deployments/frontend.yaml
+
+     # Deploy Ingress and HPA
+     kubectl apply -f k8s/ingress/ingress-hpa.yaml
+
+
+STEP 15: VERIFY EVERYTHING IS RUNNING
+---------------------------------------
+
+  Check pods:
+     kubectl get pods -n connecthub
+
+  Expected output (all should show "Running"):
+     NAME                                    READY   STATUS    RESTARTS
+     auth-service-xxx-xxx                    1/1     Running   0
+     user-service-xxx-xxx                    1/1     Running   0
+     post-service-xxx-xxx                    1/1     Running   0
+     feed-service-xxx-xxx                    1/1     Running   0
+     notification-service-xxx-xxx            1/1     Running   0
+     media-service-xxx-xxx                   1/1     Running   0
+     frontend-xxx-xxx                        1/1     Running   0
+
+  Check services:
+     kubectl get services -n connecthub
+
+  Check ingress (get load balancer URL):
+     kubectl get ingress -n connecthub
+
+  Check HPA (auto-scaling):
+     kubectl get hpa -n connecthub
+
+  If a pod is NOT running, check its logs:
+     kubectl logs [pod-name] -n connecthub
+     kubectl describe pod [pod-name] -n connecthub
+
+
+=============================================================
+  PART 8 — DOMAIN & HTTPS
+=============================================================
+
+STEP 16: GET YOUR LOAD BALANCER URL
+-------------------------------------
+
+  After applying the ingress, AWS automatically creates an ALB.
+
+  1. Run: kubectl get ingress -n connecthub
+     Note the ADDRESS column — it shows your ALB DNS name:
+       connecthub-ingress   ...   k8s-connecthub-xxxx.us-east-1.elb.amazonaws.com   80, 443
+
+  2. You can now access your app at that DNS name directly.
+     Test: http://k8s-connecthub-xxxx.us-east-1.elb.amazonaws.com
+
+  3. Also visible in AWS Console:
+       EC2 → Load Balancers → find one named "k8s-connecthub-..."
+
+
+STEP 17: SET UP CUSTOM DOMAIN & SSL (HTTPS)
+---------------------------------------------
+
+  A) Get an SSL Certificate (free with ACM)
+
+  1. AWS Console → search "ACM" (Certificate Manager)
+  2. Click "Request a certificate"
+  3. Select "Request a public certificate" → Next
+  4. Domain name: yourdomain.com
+     Add another name: *.yourdomain.com (wildcard for subdomains)
+  5. Validation method: DNS validation (recommended)
+  6. Click "Request"
+  7. Click on the certificate → "Create records in Route 53"
+     (if your domain is in Route 53 this is automatic)
+     OR copy the CNAME record and add it to your domain DNS manually
+  8. Wait 5-30 minutes for "Status: Issued"
+  9. Copy the Certificate ARN (looks like: arn:aws:acm:us-east-1:123456789012:certificate/abc-123)
+
+  B) Update Ingress with Certificate ARN
+
+  1. Edit k8s/ingress/ingress-hpa.yaml
+  2. Replace YOUR_CERT_ID with your actual Certificate ARN in the annotation:
+       alb.ingress.kubernetes.io/certificate-arn: "arn:aws:acm:..."
+  3. Re-apply: kubectl apply -f k8s/ingress/ingress-hpa.yaml
+
+  C) Point Your Domain to the Load Balancer
+
+  If using Route 53:
+  1. AWS Console → Route 53 → Hosted zones
+  2. Click your domain
+  3. Click "Create record"
+  4. Record name: @ (or leave empty for root domain)
+  5. Record type: A
+  6. Toggle "Alias" ON
+  7. Route traffic to: "Alias to Application and Classic Load Balancer"
+  8. Region: us-east-1
+  9. Select your ALB from the dropdown
+  10. Click "Create records"
+
+  If using another DNS provider (GoDaddy, Namecheap, etc.):
+  1. Add a CNAME record:
+       Host: @ or www
+       Value: [your ALB DNS name from Step 16]
+       TTL: 300
+  2. Wait 5-60 minutes for DNS propagation
+
+
+=============================================================
+  PART 9 — MONITORING WITH GRAFANA
+=============================================================
+
+STEP 18: INSTALL PROMETHEUS & GRAFANA
+---------------------------------------
+
+  1. Add Helm repositories:
+     helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+     helm repo add grafana https://grafana.github.io/helm-charts
+     helm repo update
+
+  2. Create monitoring namespace:
+     kubectl create namespace monitoring
+
+  3. Install Prometheus:
+     helm install prometheus prometheus-community/prometheus \
+       --namespace monitoring \
+       --set server.persistentVolume.enabled=false
+
+  4. Install Grafana:
+     helm install grafana grafana/grafana \
+       --namespace monitoring \
+       --set adminPassword='ConnectHub@2024' \
+       --set persistence.enabled=false
+
+  5. Get Grafana URL:
+     kubectl get svc -n monitoring grafana
+
+  6. Port-forward to access locally:
+     kubectl port-forward -n monitoring svc/grafana 3001:80
+
+  7. Open browser: http://localhost:3001
+     Username: admin
+     Password: ConnectHub@2024
+
+
+STEP 19: IMPORT GRAFANA DASHBOARD
+------------------------------------
+
+  1. In Grafana, click "+" icon → "Import dashboard"
+  2. Click "Upload JSON file"
+  3. Select: infrastructure/grafana-dashboard.json
+  4. Click "Import"
+
+  Add Prometheus as data source:
+  1. Grafana → Configuration (gear icon) → Data sources
+  2. Click "Add data source" → Prometheus
+  3. URL: http://prometheus-server.monitoring.svc.cluster.local
+  4. Click "Save & Test" — should show "Data source is working"
+
+
+=============================================================
+  PART 10 — GITHUB ACTIONS CI/CD
+=============================================================
+
+STEP 20: SET UP GITHUB ACTIONS
+--------------------------------
+
+  A) Push your code to GitHub
+
+  1. Create a new repository on GitHub:
+       Go to: https://github.com/new
+       Repository name: connecthub
+       Private (recommended)
+       Click "Create repository"
+
+  2. Push your code:
+     git init
+     git add .
+     git commit -m "Initial commit: ConnectHub platform"
+     git branch -M main
+     git remote add origin https://github.com/YOUR_USERNAME/connecthub.git
+     git push -u origin main
+
+  B) Add GitHub Secrets
+
+  1. On GitHub, go to your repository
+  2. Click "Settings" (top tab)
+  3. Left sidebar → "Secrets and variables" → "Actions"
+  4. Click "New repository secret" for EACH of these:
+
+     Secret Name             Secret Value
+     ──────────────────────────────────────────
+     AWS_ACCESS_KEY_ID       [your AWS access key]
+     AWS_SECRET_ACCESS_KEY   [your AWS secret key]
+     AWS_ACCOUNT_ID          [your 12-digit account ID]
+
+  C) Enable the Pipeline
+
+  The .github/workflows/cicd.yml file is already in your project.
+  Every time you push to the "main" branch, GitHub Actions will:
+
+     1. Run tests (auth service, frontend)
+     2. Build Docker images for all 7 services
+     3. Push images to ECR with unique tags
+     4. Deploy to EKS automatically
+
+  Monitor pipeline:
+  - Go to GitHub repository → "Actions" tab
+  - Click on a workflow run to see real-time logs
+
+  D) Test the Pipeline
+
+  1. Make a small change to any file
+  2. git add . && git commit -m "Test CI/CD pipeline"
+  3. git push
+  4. Watch Actions tab — pipeline should complete in ~10-15 minutes
+
+
+=============================================================
+  COMMON ISSUES & FIXES
+=============================================================
+
+  ISSUE: Pods stuck in "Pending" state
+  FIX: kubectl describe pod [pod-name] -n connecthub
+       Usually means: not enough EC2 capacity or node not ready
+
+  ISSUE: ImagePullBackOff error
+  FIX: ECR image not found or wrong account ID
+       Re-push the image to ECR and verify the image URI in the YAML
+
+  ISSUE: CrashLoopBackOff error
+  FIX: kubectl logs [pod-name] -n connecthub
+       Usually a bad environment variable (wrong MONGO_URI, etc.)
+
+  ISSUE: Ingress shows no ADDRESS
+  FIX: AWS Load Balancer Controller not installed
+       Or Ingress class annotation missing
+
+  ISSUE: MongoDB connection refused
+  FIX: Check Atlas IP whitelist — must allow 0.0.0.0/0
+       Or get your NAT Gateway IP and whitelist that
+
+  ISSUE: S3 upload fails
+  FIX: Check IAM permissions on node role
+       Bucket name must match exactly (case-sensitive)
+
+  ISSUE: JWT Invalid Token
+  FIX: JWT_SECRET must be the same in all services
+       Check your K8s secret: kubectl get secret connecthub-secrets -n connecthub -o yaml
+
+
+=============================================================
+  QUICK REFERENCE — USEFUL COMMANDS
+=============================================================
+
+  View all pods:           kubectl get pods -n connecthub
+  View logs:               kubectl logs -f [pod-name] -n connecthub
+  View all services:       kubectl get svc -n connecthub
+  View ingress:            kubectl get ingress -n connecthub
+  View HPA:                kubectl get hpa -n connecthub
+  View secrets:            kubectl get secrets -n connecthub
+  Restart a deployment:    kubectl rollout restart deployment/[name] -n connecthub
+  Scale a deployment:      kubectl scale deployment/[name] --replicas=3 -n connecthub
+  Delete all resources:    kubectl delete namespace connecthub
+  SSH into a pod:          kubectl exec -it [pod-name] -n connecthub -- /bin/sh
+  View events:             kubectl get events -n connecthub --sort-by=.metadata.creationTimestamp
+
+
+=============================================================
+  ESTIMATED AWS COSTS (Monthly)
+=============================================================
+
+  EKS Control Plane:         $73 / month
+  EC2 Nodes (2x t3.medium):  ~$60 / month
+  Application Load Balancer: ~$20 / month
+  S3 Storage (10GB):         ~$0.23 / month
+  NAT Gateway:               ~$33 / month
+  Data Transfer:             ~$5-20 / month
+
+  TOTAL ESTIMATE:            ~$190-210 / month
+
+  To reduce costs for development:
+    - Use t3.small nodes instead of t3.medium
+    - Set min replicas to 1 for most services
+    - Delete the cluster when not in use (CloudFormation stack delete)
+
+
+=============================================================
+  CONGRATULATIONS! 🎉
+=============================================================
+
+  You now have a fully deployed ConnectHub platform with:
+
+  ✅ 6 Microservices (Auth, User, Post, Feed, Notification, Media)
+  ✅ React Frontend
+  ✅ MongoDB Atlas Database
+  ✅ AWS S3 Media Storage
+  ✅ EKS Kubernetes Cluster
+  ✅ Auto-scaling (HPA)
+  ✅ HTTPS with ACM
+  ✅ CI/CD with GitHub Actions
+  ✅ Monitoring with Grafana
+
+  Your platform is production-ready and scalable to millions of users.

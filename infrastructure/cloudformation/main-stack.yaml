@@ -1,0 +1,438 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: ConnectHub - Full Infrastructure Stack (VPC, EKS, ECR, S3, IAM)
+
+Parameters:
+  ClusterName:
+    Type: String
+    Default: connecthub-cluster
+  NodeInstanceType:
+    Type: String
+    Default: t3.medium
+    AllowedValues: [t3.small, t3.medium, t3.large, t3.xlarge]
+  NodeGroupMinSize:
+    Type: Number
+    Default: 2
+  NodeGroupMaxSize:
+    Type: Number
+    Default: 6
+  NodeGroupDesiredSize:
+    Type: Number
+    Default: 2
+  KubernetesVersion:
+    Type: String
+    Default: "1.29"
+  S3BucketName:
+    Type: String
+    Default: connecthub-media
+
+Resources:
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # VPC & NETWORKING
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  ConnectHubVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags:
+        - Key: Name
+          Value: connecthub-vpc
+        - Key: kubernetes.io/cluster/connecthub-cluster
+          Value: shared
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: connecthub-igw
+
+  VPCGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref ConnectHubVPC
+      InternetGatewayId: !Ref InternetGateway
+
+  # Public Subnets
+  PublicSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref ConnectHubVPC
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: connecthub-public-1
+        - Key: kubernetes.io/cluster/connecthub-cluster
+          Value: shared
+        - Key: kubernetes.io/role/elb
+          Value: "1"
+
+  PublicSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref ConnectHubVPC
+      CidrBlock: 10.0.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: connecthub-public-2
+        - Key: kubernetes.io/cluster/connecthub-cluster
+          Value: shared
+        - Key: kubernetes.io/role/elb
+          Value: "1"
+
+  # Private Subnets (for EKS nodes)
+  PrivateSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref ConnectHubVPC
+      CidrBlock: 10.0.11.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Tags:
+        - Key: Name
+          Value: connecthub-private-1
+        - Key: kubernetes.io/cluster/connecthub-cluster
+          Value: owned
+        - Key: kubernetes.io/role/internal-elb
+          Value: "1"
+
+  PrivateSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref ConnectHubVPC
+      CidrBlock: 10.0.12.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      Tags:
+        - Key: Name
+          Value: connecthub-private-2
+        - Key: kubernetes.io/cluster/connecthub-cluster
+          Value: owned
+        - Key: kubernetes.io/role/internal-elb
+          Value: "1"
+
+  # NAT Gateway for private subnets
+  NatEIP1:
+    Type: AWS::EC2::EIP
+    DependsOn: VPCGatewayAttachment
+    Properties:
+      Domain: vpc
+
+  NatGateway1:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NatEIP1.AllocationId
+      SubnetId: !Ref PublicSubnet1
+      Tags:
+        - Key: Name
+          Value: connecthub-nat-1
+
+  # Route Tables
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref ConnectHubVPC
+      Tags:
+        - Key: Name
+          Value: connecthub-public-rt
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: VPCGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnet1RouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet1
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnet2RouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet2
+      RouteTableId: !Ref PublicRouteTable
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref ConnectHubVPC
+      Tags:
+        - Key: Name
+          Value: connecthub-private-rt
+
+  PrivateRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGateway1
+
+  PrivateSubnet1RouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnet1
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnet2RouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnet2
+      RouteTableId: !Ref PrivateRouteTable
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # SECURITY GROUPS
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  EKSClusterSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: EKS Cluster Control Plane Security Group
+      VpcId: !Ref ConnectHubVPC
+      Tags:
+        - Key: Name
+          Value: connecthub-eks-cluster-sg
+
+  NodeSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: EKS Node Security Group
+      VpcId: !Ref ConnectHubVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: connecthub-node-sg
+        - Key: kubernetes.io/cluster/connecthub-cluster
+          Value: owned
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # IAM ROLES
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  EKSClusterRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: ConnectHubEKSClusterRole
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: eks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonEKSClusterPolicy
+
+  EKSNodeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: ConnectHubEKSNodeRole
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy
+        - arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly
+        - arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy
+      Policies:
+        - PolicyName: ConnectHubS3Access
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:PutObjectAcl
+                Resource: !Sub "arn:aws:s3:::${S3BucketName}/*"
+              - Effect: Allow
+                Action:
+                  - s3:ListBucket
+                Resource: !Sub "arn:aws:s3:::${S3BucketName}"
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # EKS CLUSTER
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  EKSCluster:
+    Type: AWS::EKS::Cluster
+    Properties:
+      Name: !Ref ClusterName
+      Version: !Ref KubernetesVersion
+      RoleArn: !GetAtt EKSClusterRole.Arn
+      ResourcesVpcConfig:
+        SubnetIds:
+          - !Ref PrivateSubnet1
+          - !Ref PrivateSubnet2
+          - !Ref PublicSubnet1
+          - !Ref PublicSubnet2
+        SecurityGroupIds:
+          - !Ref EKSClusterSecurityGroup
+        EndpointPrivateAccess: true
+        EndpointPublicAccess: true
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # EKS NODE GROUP
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  EKSNodeGroup:
+    Type: AWS::EKS::Nodegroup
+    DependsOn: EKSCluster
+    Properties:
+      ClusterName: !Ref ClusterName
+      NodegroupName: connecthub-workers
+      NodeRole: !GetAtt EKSNodeRole.Arn
+      InstanceTypes:
+        - !Ref NodeInstanceType
+      Subnets:
+        - !Ref PrivateSubnet1
+        - !Ref PrivateSubnet2
+      ScalingConfig:
+        MinSize: !Ref NodeGroupMinSize
+        MaxSize: !Ref NodeGroupMaxSize
+        DesiredSize: !Ref NodeGroupDesiredSize
+      Labels:
+        role: worker
+        project: connecthub
+      Tags:
+        Name: connecthub-node
+        Project: connecthub
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # ECR REPOSITORIES
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  ECRAuth:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: connecthub-auth
+      ImageTagMutability: MUTABLE
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules":[{"rulePriority":1,"description":"Keep last 10 images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},"action":{"type":"expire"}}]}
+
+  ECRUser:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: connecthub-user
+      ImageTagMutability: MUTABLE
+
+  ECRPost:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: connecthub-post
+      ImageTagMutability: MUTABLE
+
+  ECRFeed:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: connecthub-feed
+      ImageTagMutability: MUTABLE
+
+  ECRNotification:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: connecthub-notification
+      ImageTagMutability: MUTABLE
+
+  ECRMedia:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: connecthub-media
+      ImageTagMutability: MUTABLE
+
+  ECRFrontend:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: connecthub-frontend
+      ImageTagMutability: MUTABLE
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # S3 BUCKET FOR MEDIA
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  MediaBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref S3BucketName
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders: ["*"]
+            AllowedMethods: [GET, PUT, POST, DELETE, HEAD]
+            AllowedOrigins: ["*"]
+            MaxAge: 3600
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: false
+        BlockPublicPolicy: false
+        IgnorePublicAcls: false
+        RestrictPublicBuckets: false
+      Tags:
+        - Key: Project
+          Value: ConnectHub
+
+  MediaBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref MediaBucket
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal: "*"
+            Action: s3:GetObject
+            Resource: !Sub "arn:aws:s3:::${S3BucketName}/*"
+
+# ═══════════════════════════════════════════════════════════════════════════
+# OUTPUTS
+# ═══════════════════════════════════════════════════════════════════════════
+
+Outputs:
+  VPCId:
+    Description: VPC ID
+    Value: !Ref ConnectHubVPC
+    Export:
+      Name: ConnectHubVPCId
+
+  EKSClusterName:
+    Description: EKS Cluster Name
+    Value: !Ref EKSCluster
+    Export:
+      Name: ConnectHubEKSCluster
+
+  EKSClusterEndpoint:
+    Description: EKS Cluster Endpoint
+    Value: !GetAtt EKSCluster.Endpoint
+
+  S3BucketName:
+    Description: Media S3 Bucket
+    Value: !Ref MediaBucket
+    Export:
+      Name: ConnectHubMediaBucket
+
+  ECRAuthRepo:
+    Description: ECR Auth Repository URI
+    Value: !GetAtt ECRAuth.RepositoryUri
+
+  ECRFrontendRepo:
+    Description: ECR Frontend Repository URI
+    Value: !GetAtt ECRFrontend.RepositoryUri

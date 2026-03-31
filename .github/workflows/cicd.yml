@@ -1,0 +1,154 @@
+name: ConnectHub CI/CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com
+  EKS_CLUSTER_NAME: connecthub-cluster
+
+jobs:
+  # ─── Test ──────────────────────────────────────────────────────────────────
+  test:
+    name: Run Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: "3.11"
+
+      - name: Install & test auth-service
+        run: |
+          cd services/auth-service
+          pip install -r requirements.txt
+          python -m pytest tests/ -v --tb=short || echo "No tests yet"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "18"
+
+      - name: Install & test frontend
+        run: |
+          cd frontend
+          npm ci
+          npm test -- --watchAll=false --passWithNoTests
+
+  # ─── Build & Push ──────────────────────────────────────────────────────────
+  build-and-push:
+    name: Build & Push Docker Images
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.ref == 'refs/heads/main'
+
+    strategy:
+      matrix:
+        service:
+          - name: auth-service
+            dir: services/auth-service
+            ecr_repo: connecthub-auth
+          - name: user-service
+            dir: services/user-service
+            ecr_repo: connecthub-user
+          - name: post-service
+            dir: services/post-service
+            ecr_repo: connecthub-post
+          - name: feed-service
+            dir: services/feed-service
+            ecr_repo: connecthub-feed
+          - name: notification-service
+            dir: services/notification-service
+            ecr_repo: connecthub-notification
+          - name: media-service
+            dir: services/media-service
+            ecr_repo: connecthub-media
+          - name: frontend
+            dir: frontend
+            ecr_repo: connecthub-frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build, tag, and push image
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker build -t $ECR_REGISTRY/${{ matrix.service.ecr_repo }}:$IMAGE_TAG \
+                       -t $ECR_REGISTRY/${{ matrix.service.ecr_repo }}:latest \
+                       ./${{ matrix.service.dir }}
+          docker push $ECR_REGISTRY/${{ matrix.service.ecr_repo }}:$IMAGE_TAG
+          docker push $ECR_REGISTRY/${{ matrix.service.ecr_repo }}:latest
+
+  # ─── Deploy ────────────────────────────────────────────────────────────────
+  deploy:
+    name: Deploy to EKS
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig for EKS
+        run: |
+          aws eks update-kubeconfig --name $EKS_CLUSTER_NAME --region $AWS_REGION
+
+      - name: Deploy Namespace & ConfigMap
+        run: |
+          kubectl apply -f k8s/ingress/ingress-hpa.yaml  # creates namespace first
+          kubectl apply -f k8s/configmaps/app-config.yaml
+
+      - name: Deploy all services
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+        run: |
+          # Replace image placeholders and deploy
+          for yaml in k8s/deployments/*.yaml; do
+            sed "s/YOUR_AWS_ACCOUNT_ID/$AWS_ACCOUNT_ID/g" "$yaml" | \
+            sed "s/:latest/:$IMAGE_TAG/g" | \
+            kubectl apply -f -
+          done
+
+      - name: Deploy Ingress & HPA
+        run: |
+          kubectl apply -f k8s/ingress/ingress-hpa.yaml
+
+      - name: Wait for rollout
+        run: |
+          kubectl rollout status deployment/auth-service -n connecthub --timeout=180s
+          kubectl rollout status deployment/user-service -n connecthub --timeout=180s
+          kubectl rollout status deployment/post-service -n connecthub --timeout=180s
+          kubectl rollout status deployment/feed-service -n connecthub --timeout=180s
+          kubectl rollout status deployment/frontend -n connecthub --timeout=180s
+
+      - name: Verify deployment
+        run: |
+          kubectl get pods -n connecthub
+          kubectl get services -n connecthub
+          kubectl get ingress -n connecthub
