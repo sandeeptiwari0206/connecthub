@@ -82,9 +82,18 @@ def health():
 
 @app.post("/signup", response_model=TokenResponse)
 def signup(data: SignupRequest):
+    # Clean input
+    password = data.password.strip()
+
     # Validate password strength
-    if len(data.password) < 8:
+    if len(password) < 8:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
+
+    if len(password) > 72:
+        raise HTTPException(status_code=400, detail="Password must be less than 72 characters")
+
+    # Debug (optional - remove in production)
+    print("Password length:", len(password))
 
     # Check existing user
     if users_collection.find_one({"email": data.email}):
@@ -94,7 +103,7 @@ def signup(data: SignupRequest):
     user_doc = {
         "name": data.name,
         "email": data.email,
-        "password_hash": hash_password(data.password),
+        "password_hash": hash_password(password),
         "phone": data.phone,
         "bio": "",
         "profile_picture": "",
@@ -114,6 +123,7 @@ def signup(data: SignupRequest):
         name=data.name,
         email=data.email
     )
+
 
 @app.post("/login", response_model=TokenResponse)
 def login(data: LoginRequest):
